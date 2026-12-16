@@ -30,13 +30,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
       - name: Lint code
-        run: |
-          echo "Linting repository"
+        run: ruff check .
 
       - name: Run unit tests
-        run: |
-          echo "Running unit tests"
+        run: pytest -v
 
 
   # ============================================================
@@ -171,6 +178,7 @@ jobs:
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           OPENWEATHER_API_KEY: ${{ secrets.OPENWEATHER_API_KEY }}
           ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
+          SIGNUP_CODE: ${{ secrets.SIGNUP_CODE }}
 
           LANGSMITH_TRACING: ${{ secrets.LANGSMITH_TRACING }}
           LANGSMITH_ENDPOINT: ${{ secrets.LANGSMITH_ENDPOINT }}
@@ -182,6 +190,8 @@ jobs:
             --restart unless-stopped \
             --name stapp \
             -p 8501:8501 \
+            -v stapp-data:/app/data \
+            -e SIGNUP_CODE \
             -e OPENAI_API_KEY \
             -e GOOGLE_API_KEY \
             -e TAVILY_API_KEY \

@@ -1,91 +1,83 @@
-# Agentic-Chatbot-APP-CICD-Deployment-with-Github-Actions-on-AWS
+# Agentic Chatbot with LangGraph
 
-### Description: About the deployment
+A tool-calling chatbot built with LangGraph, Gemini and Streamlit, containerized with Docker and deployed to AWS EC2 using GitHub Actions.
 
-	1. Build docker image of the source code
+## Features
 
-	2. Push your docker image to docker hub
+- Web search (Tavily), current weather (OpenWeather), stock prices (Alpha Vantage), calculator
+- PDF Q&A with a separate FAISS index per conversation and page citations
+- Human-in-the-loop approval for simulated stock purchases
+- User accounts with private, persistent conversations (SQLite)
+- Lint and tests in CI before every deployment
 
-	3. Launch Your EC2 
+## Project structure
 
-	4. Pull Your image from docker hub in EC2
+```
+app.py          Streamlit UI
+src/config.py   Environment-based settings
+src/db.py       Users and conversation ownership
+src/graph.py    LangGraph agent
+src/rag.py      PDF ingestion and retrieval
+src/tools.py    Calculator, weather, stock tools
+tests/          Pytest tests (no API keys needed)
+```
 
-	5. Lauch your docker image in EC2
+## Run locally
 
-## 1. Login to AWS console.
+Create a `.env` file:
 
-## 2. Create IAM user for deployment
+```
+GOOGLE_API_KEY=
+TAVILY_API_KEY=
+OPENWEATHER_API_KEY=
+ALPHA_VANTAGE_API_KEY=
+LLM_MODEL=gemini-3.5-flash-lite
+EMBEDDING_MODEL=gemini-embedding-001
+SIGNUP_CODE=
+```
 
-	#Policy:
+Then:
 
-	1. AmazonEC2FullAccess
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
 
-	
+Open http://localhost:8501, create an account and log in.
 
-## 3. Create EC2 machine (Ubuntu) 
+## Tests
 
-## 4. Open EC2 and Install docker in EC2 Machine:
-	
-	
-	#optinal
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
 
-	sudo apt-get update -y
+## Run with Docker
 
-	sudo apt-get upgrade
-	
-	#Install Docker
+```bash
+docker build -t agentic-chatbot .
+docker run -p 8501:8501 --env-file .env -v stapp-data:/app/data agentic-chatbot
+```
 
-	curl -fsSL https://get.docker.com -o get-docker.sh
+## Deploy to AWS EC2
 
-	sudo sh get-docker.sh
+1. Create an IAM user and launch an Ubuntu EC2 instance. Allow inbound port 8501.
+2. Install Docker on the instance:
+   ```bash
+   curl -fsSL https://get.docker.com -o get-docker.sh
+   sudo sh get-docker.sh
+   sudo usermod -aG docker ubuntu
+   newgrp docker
+   ```
+3. Register the instance as a self-hosted runner: GitHub repo > Settings > Actions > Runners > New self-hosted runner.
+4. Add these repository secrets under Settings > Secrets and variables > Actions:
+   - `DOCKER_USERNAME`, `DOCKER_PASSWORD` (access token), `IMAGE_NAME`
+   - `GOOGLE_API_KEY`, `TAVILY_API_KEY`, `OPENWEATHER_API_KEY`, `ALPHA_VANTAGE_API_KEY`
+   - `LANGSMITH_TRACING`, `LANGSMITH_ENDPOINT`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`
+   - `SIGNUP_CODE` (recommended, so strangers can't sign up and use your API keys)
+5. Push to `main`. The workflow lints, tests, builds the image, pushes it to Docker Hub and deploys it. Data is kept in the `stapp-data` volume across deployments.
 
-	sudo usermod -aG docker ubuntu
+## License
 
-	newgrp docker
-
-
-### Note: Do the port mapping to this port:- 8501
-	
-# 5. Configure EC2 as self-hosted runner:
-
-    setting>actions>runner>new self hosted runner> choose os> then run command one by one
-
-
-
-
-
-
-# 6. How to add secret keys to GitHub Actions:
-
-
-REGISTRY=docker.io
-
-DOCKER_USERNAME=your-dockerhub-username
-
-DOCKER_PASSWORD=your-dockerhub-access-token
-
-IMAGE_NAME=agentic-chatbot
-
-AWS_ACCESS_KEY_ID=your-aws-access-key
-
-AWS_SECRET_ACCESS_KEY=your-aws-secret-key
-
-AWS_REGION=us-east-1
-
-OPENAI_API_KEY=your-openai-api-key
-
-TAVILY_API_KEY=your-tavily-api-key
-
-OPENWEATHER_API_KEY=your-openweather-api-key
-
-ALPHA_VANTAGE_API_KEY=your-alpha-vantage-api-key
-
-GOOGLE_API_KEY=your-google-api-key
-
-LANGSMITH_TRACING=true
-
-LANGSMITH_ENDPOINT=https://api.smith.langchain.com
-
-LANGSMITH_API_KEY=your-langsmith-api-key
-
-LANGSMITH_PROJECT=agentic-chatbot-project
+Apache 2.0, see [LICENSE](LICENSE).

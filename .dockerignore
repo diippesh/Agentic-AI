@@ -9,6 +9,11 @@ env.bak/
 venv.bak/
 
 # Local app data
+.git
+__pycache__
+.pytest_cache
+.ruff_cache
+data/
 chatbot.db
 chatbot.db-*
 faiss_db/
