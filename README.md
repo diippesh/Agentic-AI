@@ -1,9 +1,11 @@
-# Agentic Chatbot with LangGraph
+# JobPilot AI
 
-A tool-calling chatbot built with LangGraph, Gemini and Streamlit, containerized with Docker and deployed to AWS EC2 using GitHub Actions.
+An agentic job-search assistant built with LangGraph, MCP, Gemini and Streamlit, containerized with Docker and deployed to AWS EC2 using GitHub Actions.
 
 ## Features
 
+- Job application tracker built as a custom MCP server (FastMCP), with a dashboard
+- Human approval before deleting a saved application
 - Web search (Tavily), current weather (OpenWeather), stock prices (Alpha Vantage), calculator
 - PDF Q&A with a separate FAISS index per conversation and page citations
 - Human-in-the-loop approval for simulated stock purchases
@@ -19,6 +21,8 @@ src/db.py       Users and conversation ownership
 src/graph.py    LangGraph agent
 src/rag.py      PDF ingestion and retrieval
 src/tools.py    Calculator, weather, stock tools
+src/mcp_client.py               Connects the MCP server to LangGraph
+src/mcp_servers/job_tracker.py  Job tracker MCP server
 tests/          Pytest tests (no API keys needed)
 ```
 

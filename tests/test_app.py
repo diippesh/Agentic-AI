@@ -87,3 +87,58 @@ def test_purchase_waits_for_approval(decision, status):
     assert "__interrupt__" in paused
     done = graph.invoke(Command(resume=decision), cfg)
     assert status in done["messages"][-1].content
+
+
+@pytest.fixture
+def job_tools(tmp_path, monkeypatch):
+    from src.mcp_client import get_job_tools
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    tools = {t.name: t for t in get_job_tools()}
+
+    def call(name, user, **args):
+        return tools[name].invoke(args, {"configurable": {"user": user}})
+
+    return tools, call
+
+
+def test_mcp_tools_never_expose_the_user(job_tools):
+    tools, _ = job_tools
+    assert set(tools) == {
+        "add_application", "list_applications", "update_application", "delete_application"
+    }
+    for t in tools.values():
+        assert "user" not in str(t.args).lower()
+
+
+def test_job_tracker_over_mcp_is_private_per_user(job_tools):
+    _, call = job_tools
+    assert "Saved application #1" in call("add_application", "alice", company="Razorpay", role="GenAI Engineer")
+    assert "Updated" in call("update_application", "alice", application_id=1, status="Interviewing")
+    assert "Interviewing" in call("list_applications", "alice")
+    assert "No job applications" in call("list_applications", "bob")
+    assert "not found" in call("update_application", "bob", application_id=1, status="Offer")
+
+
+@pytest.mark.parametrize("decision, deleted", [("yes", True), ("no", False)])
+def test_delete_waits_for_approval(job_tools, decision, deleted):
+    tools, call = job_tools
+    call("add_application", "alice", company="Swiggy", role="Backend Engineer")
+
+    def propose(state):
+        tc = {"name": "delete_application", "args": {"application_id": 1}, "id": "1"}
+        return {"messages": [AIMessage("", tool_calls=[tc])]}
+
+    builder = StateGraph(MessagesState)
+    builder.add_node("propose", propose)
+    builder.add_node("tools", ToolNode([tools["delete_application"]]))
+    builder.add_edge(START, "propose")
+    builder.add_edge("propose", "tools")
+    graph = builder.compile(checkpointer=InMemorySaver())
+    cfg = {"configurable": {"thread_id": decision, "user": "alice"}}
+
+    assert "__interrupt__" in graph.invoke({"messages": [HumanMessage("delete")]}, cfg)
+    assert "Swiggy" in call("list_applications", "alice")
+    graph.invoke(Command(resume=decision), cfg)
+    assert ("Swiggy" not in call("list_applications", "alice")) is deleted

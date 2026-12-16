@@ -1,4 +1,6 @@
 simpleeval>=1.0
+mcp==1.12.4
+langchain-mcp-adapters==0.2.1
 langgraph==1.2.0
 langchain-openai==1.2.1
 python-dotenv==1.2.2
