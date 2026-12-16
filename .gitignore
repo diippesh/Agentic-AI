@@ -222,3 +222,4 @@ data/
 chatbot.db
 chatbot.db-*
 faiss_db/
+DEPLOYMENT_GUIDE.md
