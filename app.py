@@ -1,727 +1,280 @@
-from backend import (
-    chatbot,
-    get_all_threads,
-    ingest_rag_document
-)
+"""Streamlit UI. Run with: streamlit run app.py"""
 
-from langchain_core.messages import (
-    BaseMessage,
-    HumanMessage,
-    AIMessage,
-    ToolMessage
-)
-
-from langgraph.types import Command
+import hmac
+import logging
+import os
+import tempfile
 
 import streamlit as st
-import uuid
-import tempfile
-import os
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.types import Command
+
+from src import config, db
+from src.graph import build_graph
+from src.mcp_servers.job_tracker import fetch_applications
+from src.rag import delete_index, ingest_pdf
+
+logger = logging.getLogger(__name__)
+
+st.set_page_config(page_title="Polymath AI", page_icon="🧭", layout="wide")
+
+st.html(
+    """<style>
+    .block-container {max-width: 1000px; padding-top: 3.5rem;}
+    .hero {padding: 1.6rem 1.8rem; border-radius: 20px; margin-bottom: 1.2rem;
+      background: linear-gradient(120deg, #4f46e5 0%, #7c3aed 55%, #db2777 100%);
+      box-shadow: 0 10px 30px rgba(124, 58, 237, .28);}
+    .hero h1 {color: #fff; font-size: 1.9rem; margin: 0; padding: 0;}
+    .hero p {color: rgba(255,255,255,.88); margin: .45rem 0 0;}
+    .features {display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: .75rem;}
+    .feature {padding: .9rem 1rem; border-radius: 14px; background: #171a2b;
+      border: 1px solid #2b3050; transition: border-color .2s, transform .2s;}
+    .feature:hover {border-color: #7c3aed; transform: translateY(-2px);}
+    .feature b {display: block; color: #f1f5f9; margin-bottom: .2rem;}
+    .feature span {color: #9aa4bf; font-size: .84rem;}
+    </style>"""
+)
+
+FEATURES = [
+    ("💼 Job tracker", "Save and update job applications by chatting"),
+    ("📄 Chat with PDFs", "Answers with file name and page citations"),
+    ("🌐 Web search", "Current information from the internet"),
+    ("🌦️ Live weather", "Current conditions for any city"),
+    ("📈 Stock prices", "Latest quote for any ticker"),
+    ("✅ Human approval", "Asks before buying stock or deleting data"),
+    ("🧮 Calculator", "Safe math evaluation"),
+    ("🔐 Private chats", "Your own account and saved history"),
+]
 
 
-# Generate a unique thread ID for each new conversation
-def generate_thread_id():
-    return str(uuid.uuid4())
+def hero(title, subtitle):
+    st.html(f'<div class="hero"><h1>{title}</h1><p>{subtitle}</p></div>')
 
 
-# Add a new thread ID to the conversation list
-def add_thread(thread_id):
-
-    # Prevent the same thread from being added multiple times
-    if thread_id not in st.session_state["chat_threads"]:
-        st.session_state["chat_threads"].append(thread_id)
+def feature_grid():
+    cards = "".join(f'<div class="feature"><b>{t}</b><span>{d}</span></div>' for t, d in FEATURES)
+    st.html(f'<div class="features">{cards}</div>')
 
 
-# Create a completely new chat conversation
-def reset_chat():
-
-    # Generate and assign a new thread ID
-    st.session_state["thread_id"] = generate_thread_id()
-
-    # Clear the current chat messages from the UI
-    st.session_state["message_history"] = []
-
-    # ========================= HITL ADDED =========================
-    # Clear any pending human approval request
-    st.session_state["pending_hitl"] = None
-    # =============================================================
-
-    # Add the new thread to the conversation list
-    add_thread(st.session_state["thread_id"])
-
-
-# Load a previous conversation from the LangGraph checkpointer
-def load_conversation(thread_id):
-
-    # Get the saved state for the selected thread
-    state = chatbot.get_state(
-        config={
-            "configurable": {
-                "thread_id": thread_id
-            }
-        }
-    )
-
-    # Return saved messages
-    # Return an empty list if no messages are available
-    return state.values.get("messages", [])
-
-
-# ========================= HITL helper functions =========================
-
-def get_pending_interrupt(thread_id):
-    """
-    Return the first unresolved LangGraph interrupt for a thread.
-
-    Returns:
-        The pending Interrupt object, or None.
-    """
-
-    config = {
-        "configurable": {
-            "thread_id": thread_id
-        }
-    }
-
-    try:
-
-        # Read the current checkpoint state
-        state_snapshot = chatbot.get_state(config)
-
-        # Some LangGraph versions expose interrupts directly
-        direct_interrupts = getattr(
-            state_snapshot,
-            "interrupts",
-            ()
-        ) or ()
-
-        if direct_interrupts:
-            return direct_interrupts[0]
-
-        # Other LangGraph versions store interrupts inside tasks
-        tasks = getattr(
-            state_snapshot,
-            "tasks",
-            ()
-        ) or ()
-
-        for task in tasks:
-
-            task_interrupts = getattr(
-                task,
-                "interrupts",
-                ()
-            ) or ()
-
-            if task_interrupts:
-                return task_interrupts[0]
-
-    except Exception:
-
-        # A newly created thread may not have a checkpoint yet
-        return None
-
-    return None
-
-
-def save_pending_interrupt(thread_id, interrupt_object):
-    """
-    Save the pending interrupt information inside Streamlit state.
-    """
-
-    st.session_state["pending_hitl"] = {
-        "thread_id": thread_id,
-        "prompt": str(interrupt_object.value)
-    }
-
-
-def sync_pending_interrupt(thread_id):
-    """
-    Synchronize Streamlit HITL state with the LangGraph checkpoint.
-
-    This allows a pending approval request to reappear after:
-    - a Streamlit rerun
-    - a browser refresh
-    - switching between conversations
-    """
-
-    pending_interrupt = get_pending_interrupt(thread_id)
-
-    if pending_interrupt is not None:
-
-        save_pending_interrupt(
-            thread_id,
-            pending_interrupt
-        )
-
-    else:
-
-        current_pending = st.session_state.get(
-            "pending_hitl"
-        )
-
-        if (
-            current_pending is not None
-            and current_pending.get("thread_id") == thread_id
-        ):
-            st.session_state["pending_hitl"] = None
-
-
-def resume_hitl_execution(decision):
-    """
-    Resume an interrupted LangGraph execution.
-
-    Args:
-        decision:
-            "yes" approves the stock purchase.
-            "no" rejects the stock purchase.
-    """
-
-    pending_hitl = st.session_state.get(
-        "pending_hitl"
-    )
-
-    if not pending_hitl:
-
-        st.warning(
-            "There is no pending action to approve or reject."
-        )
-
+def job_tracker_page(user):
+    hero("💼 Job tracker", "Everything you have saved through the chat, in one place")
+    rows = fetch_applications(user)
+    statuses = ["Saved", "Applied", "Interviewing", "Offer", "Rejected"]
+    for column, status in zip(st.columns(5), statuses, strict=True):
+        column.metric(status, sum(r["status"] == status for r in rows), border=True)
+    if not rows:
+        st.info("No applications yet. Go to Chat and say: I applied to Razorpay for GenAI Engineer")
         return
-
-    # Get the thread that originally triggered the interrupt
-    interrupted_thread_id = pending_hitl["thread_id"]
-
-    # The same thread ID must be used when resuming
-    resume_config = {
-        "configurable": {
-            "thread_id": interrupted_thread_id
+    chosen = st.pills("Filter by status", statuses, selection_mode="multi")
+    st.dataframe(
+        [r for r in rows if not chosen or r["status"] in chosen],
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "id": "ID", "company": "Company", "role": "Role", "status": "Status",
+            "location": "Location", "link": st.column_config.LinkColumn("Link"),
+            "notes": "Notes", "applied_on": "Date",
         },
-        "metadata": {
-            "thread_id": interrupted_thread_id
-        },
-        "run_name": "hitl_resume_trace",
-    }
+    )
 
-    try:
 
-        # Display the resumed response
-        with st.chat_message("assistant"):
+@st.cache_resource
+def get_chatbot():
+    db.init_db()
+    return build_graph()
 
-            status_holder = {
-                "box": st.status(
-                    "🔄 Resuming the requested action...",
-                    expanded=True
-                )
-            }
 
-            def resumed_ai_only_stream():
+def login_page():
+    hero("🧭 Polymath AI", "One agentic assistant for your job search, documents and everyday questions")
+    left, right = st.columns([1.15, 1], gap="large")
+    with left:
+        feature_grid()
+    with right:
+        login_tab, signup_tab = st.tabs(["Log in", "Sign up"])
 
-                # Resume the graph with the human decision
-                for message_chunk, metadata in chatbot.stream(
-                    Command(resume=decision),
-                    config=resume_config,
-                    stream_mode="messages",
+        with login_tab, st.form("login"):
+            username = st.text_input("Username")
+            password = st.text_input("Password", type="password")
+            if st.form_submit_button("Log in", type="primary"):
+                user = db.verify_user(username, password)
+                if user:
+                    st.session_state.user = user
+                    st.rerun()
+                st.error("Wrong username or password.")
+
+        with signup_tab, st.form("signup"):
+            new_username = st.text_input("Username")
+            new_password = st.text_input("Password (8+ characters)", type="password")
+            code = st.text_input("Invite code", type="password") if config.SIGNUP_CODE else ""
+            if st.form_submit_button("Create account"):
+                if config.SIGNUP_CODE and not hmac.compare_digest(
+                    code.encode(), config.SIGNUP_CODE.encode()
                 ):
-
-                    # Update tool execution status
-                    if isinstance(
-                        message_chunk,
-                        ToolMessage
-                    ):
-
-                        tool_name = getattr(
-                            message_chunk,
-                            "name",
-                            "tool"
-                        )
-
-                        status_holder["box"].update(
-                            label=f"🔧 Using `{tool_name}` …",
-                            state="running",
-                            expanded=True,
-                        )
-
-                    # Stream only assistant-generated text
-                    if isinstance(
-                        message_chunk,
-                        AIMessage
-                    ):
-
-                        # Modified: .text handles Gemini 3 list-style content
-                        if message_chunk.text:
-                            yield str(message_chunk.text)
-
-            # Display the streamed final answer
-            resumed_ai_message = st.write_stream(
-                resumed_ai_only_stream()
-            )
-
-            # Check whether another interrupt occurred
-            next_interrupt = get_pending_interrupt(
-                interrupted_thread_id
-            )
-
-            if next_interrupt is not None:
-
-                save_pending_interrupt(
-                    interrupted_thread_id,
-                    next_interrupt
-                )
-
-                status_holder["box"].update(
-                    label="⚠️ Another approval is required",
-                    state="complete",
-                    expanded=False
-                )
-
-            else:
-
-                # No more pending approval
-                st.session_state["pending_hitl"] = None
-
-                status_holder["box"].update(
-                    label="✅ Action completed",
-                    state="complete",
-                    expanded=False
-                )
-
-        # Save the assistant response in Streamlit UI history
-        if resumed_ai_message:
-
-            st.session_state["message_history"].append({
-                "role": "assistant",
-                "content": resumed_ai_message
-            })
-
-        # Rerun so the response appears in normal chat order
-        st.rerun()
-
-    except Exception as error:
-
-        st.error(
-            f"Could not resume the requested action: {error}"
-        )
+                    st.error("Wrong invite code.")
+                else:
+                    try:
+                        db.create_user(new_username, new_password)
+                    except ValueError as e:
+                        st.error(str(e))
+                    else:
+                        st.success("Account created. You can log in now.")
 
 
-# ========================= Page configuration =========================
+def run_agent(graph_input, thread_id):
+    config_ = {
+        "configurable": {"thread_id": thread_id, "user": st.session_state.user},
+        "metadata": {"thread_id": thread_id},
+        "run_name": "chat_trace",
+    }
+    with st.chat_message("assistant"):
+        status = st.status("Thinking...", expanded=False)
 
-st.set_page_config(
-    page_title="Agentic Chatbot",
-    page_icon="🤖"
-)
+        def stream():
+            for chunk, _ in chatbot.stream(graph_input, config=config_, stream_mode="messages"):
+                if isinstance(chunk, ToolMessage):
+                    status.update(label=f"🔧 Used `{chunk.name}`")
+                elif isinstance(chunk, AIMessage) and chunk.text:
+                    yield str(chunk.text)
 
-# Display the main application title
-st.title("Agentic Chatbot with LangGraph")
-
-
-# Create message_history when the app runs for the first time
-if "message_history" not in st.session_state:
-    st.session_state["message_history"] = []
-
-
-# Create a thread ID when the app runs for the first time
-if "thread_id" not in st.session_state:
-    st.session_state["thread_id"] = generate_thread_id()
-
-
-# Create a list for storing all conversation thread IDs
-if "chat_threads" not in st.session_state:
-    st.session_state["chat_threads"] = get_all_threads()
-
-
-# ========================= HITL ADDED =========================
-
-# Store the currently pending human approval request
-if "pending_hitl" not in st.session_state:
-    st.session_state["pending_hitl"] = None
-
-# =============================================================
-
-
-# Add the current thread to the conversation list
-add_thread(st.session_state["thread_id"])
-
-
-# ========================= HITL ADDED =========================
-
-# Recover pending approval after page refresh or rerun
-sync_pending_interrupt(
-    st.session_state["thread_id"]
-)
-
-# =============================================================
-
-
-# ========================= Sidebar threading feature =========================
-
-# Display the sidebar title
-st.sidebar.title("My Conversations")
-
-
-# Create a button for starting a new conversation
-if st.sidebar.button("New Chat"):
-
-    # Reset the current chat and create a new thread
-    reset_chat()
-
-    # Rerun the Streamlit app to update the interface
+        try:
+            st.write_stream(stream())
+        except Exception:
+            logger.exception("Agent run failed for thread %s", thread_id)
+            status.update(label="Failed", state="error")
+            st.error("Something went wrong. Please try again. Details are in the server logs.")
+            st.stop()
+        status.update(state="complete")
     st.rerun()
 
 
-# Display all conversation threads in reverse order
-# This shows the newest conversation first
-for thread_id in st.session_state["chat_threads"][::-1]:
-
-    # Create one sidebar button for every conversation
-    if st.sidebar.button(
-        str(thread_id),
-        key=thread_id
-    ):
-
-        # Set the selected thread as the current thread
-        st.session_state["thread_id"] = thread_id
-
-        # Load the messages saved under the selected thread
-        messages = load_conversation(thread_id)
-
-        # Temporary list for converting LangChain messages
-        # into Streamlit's required message format
-        temp_messages = []
-
-        # Loop through all saved messages
-        for message in messages:
-
-            # Check whether the message was sent by the user
-            if isinstance(message, HumanMessage):
-                role = "user"
-
-            # Check whether the message was sent by the AI
-            elif isinstance(message, AIMessage):
-                role = "assistant"
-
-            # Ignore other message types, such as ToolMessage
-            else:
-                continue
-
-            # Convert the LangChain message into a dictionary
-            temp_messages.append({
-                "role": role,
-                "content": str(message.text)
-            })
-
-        # Replace the current UI history with the selected conversation
-        st.session_state["message_history"] = temp_messages
-
-        # ========================= HITL ADDED =========================
-
-        # Restore any pending approval for this conversation
-        sync_pending_interrupt(thread_id)
-
-        # =============================================================
-
-        # Rerun the application to display the loaded messages
-        st.rerun()
-
-
-# ========================= Main chat interface =========================
-
-# Display all messages from the currently selected conversation
-for message in st.session_state["message_history"]:
-
-    # Create either a user chat bubble or assistant chat bubble
-    with st.chat_message(message["role"]):
-
-        # Display the message content
-        st.text(message["content"])
-
-
-# ========================= HITL approval interface =========================
-
-# Get the currently pending approval request
-pending_hitl = st.session_state.get(
-    "pending_hitl"
-)
-
-# Check whether the pending approval belongs to
-# the currently selected conversation
-current_thread_has_pending_hitl = (
-    pending_hitl is not None
-    and pending_hitl.get("thread_id")
-    == st.session_state["thread_id"]
-)
-
-
-# Display approval controls
-if current_thread_has_pending_hitl:
-
-    st.warning(
-        "🧑 Human approval required\n\n"
-        f"{pending_hitl['prompt']}"
-    )
-
-    approve_column, reject_column = st.columns(2)
-
-    # Approve button
-    with approve_column:
-
-        if st.button(
-            "✅ Approve Purchase",
-            key=f"approve_{st.session_state['thread_id']}",
-            type="primary",
-            use_container_width=True
-        ):
-
-            # Send "yes" back to interrupt()
-            resume_hitl_execution("yes")
-
-    # Reject button
-    with reject_column:
-
-        if st.button(
-            "❌ Reject Purchase",
-            key=f"reject_{st.session_state['thread_id']}",
-            use_container_width=True
-        ):
-
-            # Send "no" back to interrupt()
-            resume_hitl_execution("no")
-
-
-# ========================= Fixed chat input with PDF upload =========================
-
-# Keep st.chat_input directly in the main body.
-# This keeps it fixed at the bottom of the screen.
-#
-# accept_file=True adds the attachment button inside the chat input.
-# file_type=["pdf"] allows PDF files only.
-submission = st.chat_input(
-    "Type here",
-    accept_file=True,
-    file_type=["pdf"],
-
-    # Disable input while waiting for human approval
-    disabled=current_thread_has_pending_hitl
-)
-
-
-# Default user input value
-user_input = None
-
-
-# Process the submitted text and PDF
-if submission:
-
-    # Get the text entered by the user
-    user_input = submission.text
-
-    # Get the uploaded files
-    # This is always a list when accept_file is enabled
-    uploaded_files = submission.files
-
-    # Process the uploaded PDF if one was attached
-    if uploaded_files:
-
-        uploaded_pdf = uploaded_files[0]
-
-        # Store the temporary file path
-        temporary_file_path = None
-
+def save_uploads(files, thread_id) -> bool:
+    ok = True
+    for file in files:
+        if file.size > config.MAX_PDF_MB * 1024 * 1024:
+            st.error(f"{file.name} is larger than {config.MAX_PDF_MB} MB.")
+            ok = False
+            continue
+        path = None
         try:
-
-            # Save the uploaded PDF as a temporary local file
-            with tempfile.NamedTemporaryFile(
-                delete=False,
-                suffix=".pdf"
-            ) as temporary_file:
-
-                temporary_file.write(
-                    uploaded_pdf.getvalue()
-                )
-
-                temporary_file_path = temporary_file.name
-
-            # Call the existing backend RAG ingestion function
-            with st.spinner(
-                f"Processing {uploaded_pdf.name}..."
-            ):
-
-                ingest_rag_document(
-                    temporary_file_path
-                )
-
-            # Display PDF processing confirmation
-            st.toast(
-                f"{uploaded_pdf.name} processed successfully.",
-                icon="✅"
-            )
-
-        except Exception as error:
-
-            # Display PDF processing error
-            st.error(
-                f"PDF processing failed: {error}"
-            )
-
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                tmp.write(file.getvalue())
+                path = tmp.name
+            with st.spinner(f"Processing {file.name}..."):
+                ingest_pdf(path, file.name, thread_id)
+            st.toast(f"{file.name} processed.", icon="✅")
+        except Exception:
+            logger.exception("PDF ingestion failed")
+            st.error(f"Could not process {file.name}. Check that it is a valid, text-based PDF.")
+            ok = False
         finally:
-
-            # Delete the temporary PDF after indexing
-            if (
-                temporary_file_path
-                and os.path.exists(temporary_file_path)
-            ):
-                os.remove(temporary_file_path)
+            if path and os.path.exists(path):
+                os.remove(path)
+    return ok
 
 
-# Run this block after the user submits a text message
-if user_input:
+chatbot = get_chatbot()
 
-    # Save the user's message in Streamlit session state
-    st.session_state["message_history"].append({
-        "role": "user",
-        "content": user_input
-    })
+if "user" not in st.session_state:
+    login_page()
+    st.stop()
 
-    # Display the user's message in the chat interface
-    with st.chat_message("user"):
-        st.text(user_input)
+user = st.session_state.user
+threads = db.list_threads(user)
+if not threads:
+    db.create_thread(user)
+    threads = db.list_threads(user)
+# Only allow a thread that belongs to the logged-in user
+if st.session_state.get("thread_id") not in {t for t, _ in threads}:
+    st.session_state.thread_id = threads[0][0]
+thread_id = st.session_state.thread_id
 
-    # Pass the current thread ID to LangGraph
-    # LangGraph uses this ID to save and retrieve conversation memory
-    CONFIG = {
-        "configurable": {
-            "thread_id": st.session_state["thread_id"]
-        },
-        "metadata": {
-            "thread_id": st.session_state["thread_id"]
-        },
-        "run_name": "chat_trace",
-    }
-
-    # Assistant streaming block
-    with st.chat_message("assistant"):
-
-        # Use a mutable holder so the generator can set/modify it
-        status_holder = {
-            "box": None
-        }
-
-        def ai_only_stream():
-
-            for message_chunk, metadata in chatbot.stream(
-                {
-                    "messages": [
-                        HumanMessage(content=user_input)
-                    ]
-                },
-                config=CONFIG,
-                stream_mode="messages",
-            ):
-
-                # Lazily create & update the SAME status container
-                # when any tool runs
-                if isinstance(
-                    message_chunk,
-                    ToolMessage
-                ):
-
-                    tool_name = getattr(
-                        message_chunk,
-                        "name",
-                        "tool"
-                    )
-
-                    if status_holder["box"] is None:
-
-                        status_holder["box"] = st.status(
-                            f"🔧 Using `{tool_name}` …",
-                            expanded=True
-                        )
-
-                    else:
-
-                        status_holder["box"].update(
-                            label=f"🔧 Using `{tool_name}` …",
-                            state="running",
-                            expanded=True,
-                        )
-
-                # Stream ONLY assistant tokens
-                if isinstance(
-                    message_chunk,
-                    AIMessage
-                ):
-                    # Modified: .text handles Gemini 3 list-style content
-                    if message_chunk.text:
-                        yield str(message_chunk.text)
-
-            # ========================= HITL ADDED =========================
-
-            # interrupt() pauses the graph without returning
-            # a completed ToolMessage.
-            #
-            # Inspect the saved checkpoint after streaming ends.
-            pending_interrupt = get_pending_interrupt(
-                st.session_state["thread_id"]
-            )
-
-            if pending_interrupt is not None:
-
-                # Save the interrupt for displaying approval buttons
-                save_pending_interrupt(
-                    st.session_state["thread_id"],
-                    pending_interrupt
+with st.sidebar:
+    st.markdown("## 🧭 Polymath AI")
+    st.caption(f"Logged in as **{user}**")
+    page = st.radio("Page", ["💬 Chat", "💼 Job tracker"], label_visibility="collapsed")
+    st.divider()
+    if st.button("New chat", type="primary", width="stretch"):
+        st.session_state.thread_id = db.create_thread(user)
+        st.rerun()
+    st.subheader("My conversations")
+    for tid, title in threads:
+        open_col, menu_col = st.columns([0.82, 0.18])
+        if open_col.button(title, key=f"open_{tid}", width="stretch", disabled=tid == thread_id):
+            st.session_state.thread_id = tid
+            st.rerun()
+        with menu_col.popover("⋮", width="stretch"):
+            with st.form(f"rename_{tid}", border=False):
+                new_title = st.text_input(
+                    "Rename", value=title, label_visibility="collapsed", max_chars=40
                 )
-
-                yield (
-                    "\n\n⚠️ This stock purchase requires your approval. "
-                    "Use the Approve Purchase or Reject Purchase "
-                    "button below."
-                )
-
-            # =============================================================
-
-        ai_message = st.write_stream(
-            ai_only_stream()
-        )
-
-        # Finalize only if a tool was actually used
-        if status_holder["box"] is not None:
-
-            # Check whether execution is waiting for approval
-            if get_pending_interrupt(
-                st.session_state["thread_id"]
-            ) is not None:
-
-                status_holder["box"].update(
-                    label="⏸️ Waiting for human approval",
-                    state="complete",
-                    expanded=False
-                )
-
+                if st.form_submit_button("Save name", width="stretch"):
+                    db.rename_thread(tid, user, new_title)
+                    st.rerun()
+            st.divider()
+            if st.session_state.get("confirm_delete") == tid:
+                st.caption("Delete this chat for good? This can't be undone.")
+                cancel_col, delete_col = st.columns(2)
+                if cancel_col.button("Cancel", key=f"cancel_del_{tid}", width="stretch"):
+                    st.session_state.pop("confirm_delete", None)
+                    st.rerun()
+                if delete_col.button("Delete", key=f"confirm_del_{tid}", width="stretch"):
+                    db.delete_thread(tid, user)
+                    chatbot.checkpointer.delete_thread(tid)
+                    delete_index(tid)
+                    st.session_state.pop("confirm_delete", None)
+                    st.rerun()
             else:
-
-                status_holder["box"].update(
-                    label="✅ Tool finished",
-                    state="complete",
-                    expanded=False
-                )
-
-    # Save the complete assistant response in Streamlit session state
-    st.session_state["message_history"].append({
-        "role": "assistant",
-        "content": ai_message
-    })
-
-    # ========================= HITL ADDED =========================
-
-    # Approval controls are rendered earlier in the script.
-    # Rerun so they appear immediately after interrupt().
-    if (
-        st.session_state.get("pending_hitl") is not None
-        and st.session_state["pending_hitl"].get("thread_id")
-        == st.session_state["thread_id"]
-    ):
+                if st.button("🗑️ Delete chat", key=f"del_{tid}", width="stretch"):
+                    st.session_state.confirm_delete = tid
+                    st.rerun()
+    st.divider()
+    if st.button("Log out", width="stretch"):
+        st.session_state.clear()
         st.rerun()
 
-    # =============================================================
+if page == "💼 Job tracker":
+    job_tracker_page(user)
+    st.stop()
+
+snapshot = chatbot.get_state({"configurable": {"thread_id": thread_id}})
+messages = snapshot.values.get("messages", [])
+if not messages:
+    hero(f"Hi {user} 👋", "Tell me about a job you applied to, attach a PDF, or just ask something")
+    feature_grid()
+for message in messages:
+    if isinstance(message, HumanMessage):
+        role = "user"
+    elif isinstance(message, AIMessage):
+        role = "assistant"
+    else:
+        continue
+    text = str(message.text)
+    if text:
+        with st.chat_message(role):
+            st.markdown(text)
+
+pending = snapshot.interrupts
+if pending:
+    st.warning(f"🧑 Human approval required\n\n{pending[0].value}")
+    approve, reject = st.columns(2)
+    decision = None
+    if approve.button("✅ Approve", type="primary", width="stretch"):
+        decision = "yes"
+    if reject.button("❌ Reject", width="stretch"):
+        decision = "no"
+    if decision:
+        run_agent(Command(resume=decision), thread_id)
+
+submission = st.chat_input(
+    "Type here", accept_file="multiple", file_type=["pdf"], disabled=bool(pending)
+)
+if submission:
+    uploaded_ok = save_uploads(submission.files, thread_id)
+    text = submission.text.strip()
+    if submission.files:
+        db.set_title_if_new(thread_id, submission.files[0].name)
+    if text and uploaded_ok:
+        db.set_title_if_new(thread_id, text)
+        with st.chat_message("user"):
+            st.markdown(text)
+        run_agent({"messages": [HumanMessage(content=text)]}, thread_id)

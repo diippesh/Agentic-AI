@@ -218,6 +218,8 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Local app data
+data/
 chatbot.db
 chatbot.db-*
 faiss_db/
+DEPLOYMENT_GUIDE.md
