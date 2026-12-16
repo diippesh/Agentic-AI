@@ -88,3 +88,27 @@ def set_title_if_new(thread_id: str, text: str) -> None:
         c.execute(
             "UPDATE threads SET title = ? WHERE id = ? AND title = 'New chat'", (title, thread_id)
         )
+
+
+def rename_thread(thread_id: str, username: str, title: str) -> bool:
+    """Rename a thread. Scoped to username so one user can't rename another's chat."""
+    title = " ".join(title.split())[:40] or "New chat"
+    with _connect() as c:
+        cursor = c.execute(
+            "UPDATE threads SET title = ? WHERE id = ? AND username = ?",
+            (title, thread_id, username),
+        )
+    return cursor.rowcount > 0
+
+
+def delete_thread(thread_id: str, username: str) -> bool:
+    """Delete a thread's ownership row. Returns True if it existed and belonged to username.
+
+    Caller is responsible for also clearing the checkpointer state and any
+    per-thread PDF index for this thread_id.
+    """
+    with _connect() as c:
+        cursor = c.execute(
+            "DELETE FROM threads WHERE id = ? AND username = ?", (thread_id, username)
+        )
+    return cursor.rowcount > 0

@@ -1,5 +1,6 @@
 """PDF ingestion and retrieval, with one FAISS index per conversation."""
 
+import shutil
 import uuid
 from functools import lru_cache
 from pathlib import Path
@@ -27,6 +28,13 @@ def index_path(thread_id: str) -> Path:
 def _load(path: Path):
     # Safe: these index files are only ever written by this app
     return FAISS.load_local(str(path), get_embeddings(), allow_dangerous_deserialization=True)
+
+
+def delete_index(thread_id: str) -> None:
+    """Remove a conversation's PDF index, if it has one. Call this when a chat is deleted."""
+    path = index_path(thread_id)
+    if path.exists():
+        shutil.rmtree(path)
 
 
 def ingest_pdf(file_path: str, display_name: str, thread_id: str) -> None:

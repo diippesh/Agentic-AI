@@ -50,6 +50,19 @@ def test_chats_are_private_to_their_owner():
     assert [t for t, _ in db.list_threads("bob")] == [theirs]
 
 
+def test_rename_and_delete_are_scoped_to_the_owner():
+    mine = db.create_thread("alice")
+
+    assert db.rename_thread(mine, "bob", "hijacked") is False
+    assert db.rename_thread(mine, "alice", "  My   trip   plans  ") is True
+    assert [t for _, t in db.list_threads("alice")] == ["My trip plans"]
+
+    assert db.delete_thread(mine, "bob") is False
+    assert [t for t, _ in db.list_threads("alice")] == [mine]
+    assert db.delete_thread(mine, "alice") is True
+    assert db.list_threads("alice") == []
+
+
 def test_pdfs_are_isolated_per_chat():
     from langchain_core.documents import Document
 
@@ -62,6 +75,20 @@ def test_pdfs_are_isolated_per_chat():
     assert "alpha secret" in found and "[a.pdf, page 2]" in found
     missing = rag.rag_tool.invoke({"query": "alpha"}, {"configurable": {"thread_id": b}})
     assert "No PDF has been uploaded" in missing
+
+
+def test_delete_index_removes_a_conversations_pdfs():
+    from langchain_core.documents import Document
+
+    thread_id = str(uuid.uuid4())
+    with patch.object(rag, "PyPDFLoader") as loader:
+        loader.return_value.load.return_value = [Document("alpha secret", metadata={"page": 1})]
+        rag.ingest_pdf("x.pdf", "a.pdf", thread_id)
+
+    assert rag.index_path(thread_id).exists()
+    rag.delete_index(thread_id)
+    assert not rag.index_path(thread_id).exists()
+    rag.delete_index(thread_id)  # safe to call again on an already-deleted index
 
 
 def test_index_path_rejects_path_traversal():

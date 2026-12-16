@@ -1,6 +1,6 @@
-# JobPilot AI
+# Polymath AI
 
-An agentic job-search assistant built with LangGraph, MCP, Gemini and Streamlit, containerized with Docker and deployed to AWS EC2 using GitHub Actions.
+An agentic assistant built with LangGraph, MCP, Gemini and Streamlit, containerized with Docker and deployed to AWS EC2 using GitHub Actions. It combines a job application tracker, PDF Q&A, live web/weather/stock data and more behind one chat interface.
 
 ## Features
 
@@ -9,7 +9,7 @@ An agentic job-search assistant built with LangGraph, MCP, Gemini and Streamlit,
 - Web search (Tavily), current weather (OpenWeather), stock prices (Alpha Vantage), calculator
 - PDF Q&A with a separate FAISS index per conversation and page citations
 - Human-in-the-loop approval for simulated stock purchases
-- User accounts with private, persistent conversations (SQLite)
+- User accounts with private, persistent conversations (SQLite), each one renameable and deletable
 - Lint and tests in CI before every deployment
 
 ## Project structure

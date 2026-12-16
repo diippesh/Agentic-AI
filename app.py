@@ -12,11 +12,11 @@ from langgraph.types import Command
 from src import config, db
 from src.graph import build_graph
 from src.mcp_servers.job_tracker import fetch_applications
-from src.rag import ingest_pdf
+from src.rag import delete_index, ingest_pdf
 
 logger = logging.getLogger(__name__)
 
-st.set_page_config(page_title="JobPilot AI", page_icon="🚀", layout="wide")
+st.set_page_config(page_title="Polymath AI", page_icon="🧭", layout="wide")
 
 st.html(
     """<style>
@@ -85,7 +85,7 @@ def get_chatbot():
 
 
 def login_page():
-    hero("🚀 JobPilot AI", "Your agentic assistant for the job search and everything around it")
+    hero("🧭 Polymath AI", "One agentic assistant for your job search, documents and everyday questions")
     left, right = st.columns([1.15, 1], gap="large")
     with left:
         feature_grid()
@@ -189,7 +189,7 @@ if st.session_state.get("thread_id") not in {t for t, _ in threads}:
 thread_id = st.session_state.thread_id
 
 with st.sidebar:
-    st.markdown("## 🚀 JobPilot AI")
+    st.markdown("## 🧭 Polymath AI")
     st.caption(f"Logged in as **{user}**")
     page = st.radio("Page", ["💬 Chat", "💼 Job tracker"], label_visibility="collapsed")
     st.divider()
@@ -198,9 +198,35 @@ with st.sidebar:
         st.rerun()
     st.subheader("My conversations")
     for tid, title in threads:
-        if st.button(title, key=tid, width="stretch", disabled=tid == thread_id):
+        open_col, menu_col = st.columns([0.82, 0.18])
+        if open_col.button(title, key=f"open_{tid}", width="stretch", disabled=tid == thread_id):
             st.session_state.thread_id = tid
             st.rerun()
+        with menu_col.popover("⋮", width="stretch"):
+            with st.form(f"rename_{tid}", border=False):
+                new_title = st.text_input(
+                    "Rename", value=title, label_visibility="collapsed", max_chars=40
+                )
+                if st.form_submit_button("Save name", width="stretch"):
+                    db.rename_thread(tid, user, new_title)
+                    st.rerun()
+            st.divider()
+            if st.session_state.get("confirm_delete") == tid:
+                st.caption("Delete this chat for good? This can't be undone.")
+                cancel_col, delete_col = st.columns(2)
+                if cancel_col.button("Cancel", key=f"cancel_del_{tid}", width="stretch"):
+                    st.session_state.pop("confirm_delete", None)
+                    st.rerun()
+                if delete_col.button("Delete", key=f"confirm_del_{tid}", width="stretch"):
+                    db.delete_thread(tid, user)
+                    chatbot.checkpointer.delete_thread(tid)
+                    delete_index(tid)
+                    st.session_state.pop("confirm_delete", None)
+                    st.rerun()
+            else:
+                if st.button("🗑️ Delete chat", key=f"del_{tid}", width="stretch"):
+                    st.session_state.confirm_delete = tid
+                    st.rerun()
     st.divider()
     if st.button("Log out", width="stretch"):
         st.session_state.clear()
