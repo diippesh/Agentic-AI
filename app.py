@@ -12,7 +12,7 @@ from langgraph.types import Command
 from src import config, db
 from src.graph import build_graph
 from src.mcp_servers.job_tracker import fetch_applications
-from src.rag import delete_index, ingest_pdf
+from src.rag import PDFTooLongError, delete_index, ingest_pdf
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +85,7 @@ def get_chatbot():
 
 
 def login_page():
+    st.info(f"**Log in to get your {config.FREE_QUERIES} free queries**", icon="🎁")
     hero("🧭 Polymath AI", "One agentic assistant for your job search, documents and everyday questions")
     left, right = st.columns([1.15, 1], gap="large")
     with left:
@@ -162,6 +163,9 @@ def save_uploads(files, thread_id) -> bool:
             with st.spinner(f"Processing {file.name}..."):
                 ingest_pdf(path, file.name, thread_id)
             st.toast(f"{file.name} processed.", icon="✅")
+        except PDFTooLongError as e:
+            st.error(str(e))
+            ok = False
         except Exception:
             logger.exception("PDF ingestion failed")
             st.error(f"Could not process {file.name}. Check that it is a valid, text-based PDF.")
@@ -191,6 +195,8 @@ thread_id = st.session_state.thread_id
 with st.sidebar:
     st.markdown("## 🧭 Polymath AI")
     st.caption(f"Logged in as **{user}**")
+    left_now = db.queries_left(user)
+    st.caption("Unlimited queries" if left_now is None else f"Free queries left: **{left_now} / {config.FREE_QUERIES}**")
     page = st.radio("Page", ["💬 Chat", "💼 Job tracker"], label_visibility="collapsed")
     st.divider()
     if st.button("New chat", type="primary", width="stretch"):
@@ -265,10 +271,26 @@ if pending:
     if decision:
         run_agent(Command(resume=decision), thread_id)
 
+remaining = db.queries_left(user)
+if remaining == 0:
+    st.error(f"You have used all {config.FREE_QUERIES} free queries. Thanks for trying Polymath AI!", icon="🔒")
+elif remaining is not None:
+    st.info(
+        f"You can do only maximum {config.FREE_QUERIES} queries. **{remaining} left.** "
+        "A PDF upload also counts as a query.",
+        icon="🎁",
+    )
+
 submission = st.chat_input(
-    "Type here", accept_file="multiple", file_type=["pdf"], disabled=bool(pending)
+    "Type here",
+    accept_file="multiple" if remaining is None else True,
+    file_type=["pdf"],
+    disabled=bool(pending) or remaining == 0,
 )
 if submission:
+    if not db.use_query(user):
+        st.error(f"You can do only maximum {config.FREE_QUERIES} queries.")
+        st.stop()
     uploaded_ok = save_uploads(submission.files, thread_id)
     text = submission.text.strip()
     if submission.files:
@@ -278,3 +300,5 @@ if submission:
         with st.chat_message("user"):
             st.markdown(text)
         run_agent({"messages": [HumanMessage(content=text)]}, thread_id)
+    elif uploaded_ok:
+        st.rerun()  # PDF only: refresh the remaining-queries counter

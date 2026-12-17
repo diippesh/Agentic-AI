@@ -169,3 +169,41 @@ def test_delete_waits_for_approval(job_tools, decision, deleted):
     assert "Swiggy" in call("list_applications", "alice")
     graph.invoke(Command(resume=decision), cfg)
     assert ("Swiggy" not in call("list_applications", "alice")) is deleted
+
+
+def test_free_users_get_five_queries():
+    assert db.queries_left("recruiter") == 5
+    assert all(db.use_query("recruiter") for _ in range(5))
+    assert db.use_query("recruiter") is False
+    assert db.queries_left("recruiter") == 0
+    assert db.queries_left("someone-else") == 5
+
+
+def test_deleting_a_chat_does_not_reset_the_limit():
+    thread_id = db.create_thread("recruiter")
+    for _ in range(5):
+        db.use_query("recruiter")
+    db.delete_thread(thread_id, "recruiter")
+    assert db.use_query("recruiter") is False
+
+
+def test_owner_is_unlimited():
+    assert all(db.use_query("diippesh") for _ in range(50))
+    assert db.queries_left("diippesh") is None
+
+
+@pytest.mark.parametrize("pages, allowed", [(50, True), (51, False)])
+def test_pdf_page_limit(pages, allowed):
+    from langchain_core.documents import Document
+
+    thread_id = str(uuid.uuid4())
+    with patch.object(rag, "PyPDFLoader") as loader:
+        loader.return_value.load.return_value = [
+            Document(f"text {i}", metadata={"page": i}) for i in range(pages)
+        ]
+        if allowed:
+            rag.ingest_pdf("x.pdf", "a.pdf", thread_id)
+        else:
+            with pytest.raises(rag.PDFTooLongError):
+                rag.ingest_pdf("x.pdf", "a.pdf", thread_id)
+    assert rag.index_path(thread_id).exists() is allowed

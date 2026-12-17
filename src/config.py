@@ -15,3 +15,6 @@ LLM_MODEL = os.getenv("LLM_MODEL") or "gemini-3.5-flash-lite"
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL") or "gemini-embedding-001"
 SIGNUP_CODE = os.getenv("SIGNUP_CODE") or ""
 MAX_PDF_MB = int(os.getenv("MAX_PDF_MB") or 10)
+MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES") or 50)
+FREE_QUERIES = int(os.getenv("FREE_QUERIES") or 5)
+UNLIMITED_USER = (os.getenv("UNLIMITED_USER") or "diippesh").strip().lower()

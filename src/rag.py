@@ -15,6 +15,10 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from src import config
 
 
+class PDFTooLongError(ValueError):
+    pass
+
+
 @lru_cache
 def get_embeddings():
     return GoogleGenerativeAIEmbeddings(model=config.EMBEDDING_MODEL)
@@ -39,6 +43,10 @@ def delete_index(thread_id: str) -> None:
 
 def ingest_pdf(file_path: str, display_name: str, thread_id: str) -> None:
     docs = PyPDFLoader(file_path).load()
+    if len(docs) > config.MAX_PDF_PAGES:  # PyPDFLoader returns one document per page
+        raise PDFTooLongError(
+            f"{display_name} has {len(docs)} pages. The maximum is {config.MAX_PDF_PAGES} pages."
+        )
     for doc in docs:
         doc.metadata["source"] = display_name
     splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)

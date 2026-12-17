@@ -31,6 +31,36 @@ def init_db():
             "(id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL, "
             "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
         )
+        # Kept separate from threads, so deleting a chat does not give queries back
+        c.execute(
+            "CREATE TABLE IF NOT EXISTS usage "
+            "(username TEXT PRIMARY KEY, queries INTEGER NOT NULL)"
+        )
+
+
+def queries_left(username: str) -> int | None:
+    """Free queries this user still has, or None if the user is unlimited."""
+    if username == config.UNLIMITED_USER:
+        return None
+    with _connect() as c:
+        row = c.execute("SELECT queries FROM usage WHERE username = ?", (username,)).fetchone()
+    return max(config.FREE_QUERIES - (row[0] if row else 0), 0)
+
+
+def use_query(username: str) -> bool:
+    """Count one query. Returns False, and counts nothing, if the limit is reached."""
+    if username == config.UNLIMITED_USER:
+        return True
+    if config.FREE_QUERIES < 1:
+        return False
+    # One statement, so two tabs sending at the same time cannot both take the last query
+    with _connect() as c:
+        cursor = c.execute(
+            "INSERT INTO usage VALUES (?, 1) ON CONFLICT(username) "
+            "DO UPDATE SET queries = queries + 1 WHERE queries < ?",
+            (username, config.FREE_QUERIES),
+        )
+    return cursor.rowcount > 0
 
 
 def _hash(password: str, salt: bytes) -> bytes:
